@@ -4,6 +4,7 @@ from __future__ import annotations
 from firstcoder.app.ports import ChatRunnerLike
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,8 +14,15 @@ from firstcoder.agent.loop_limits import AgentLoopLimits
 from firstcoder.app.factory import create_firstcoder_app
 from firstcoder.config import load_config
 from firstcoder.config.settings import default_global_config_path, project_config_path, render_default_config
+from firstcoder.context.store import JsonlSessionStore
 from firstcoder.eval.adapter import FirstCoderCodingAgentAdapter
 from firstcoder.eval.tasks import CodingTask
+from firstcoder.insights import (
+    TraceReader,
+    build_run_report,
+    render_markdown_report,
+    render_text_report,
+)
 from firstcoder.mcp.config_store import McpConfigStore, McpConfigStoreError
 
 
@@ -27,6 +35,7 @@ class CliConfig:
     message: str
     max_tool_rounds: int | None = None
     benchmark: bool = False
+    insights: bool = False
 
 
 CliRunner = Callable[[CliConfig], str]
@@ -63,6 +72,20 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_subparsers.add_parser("list", help="List configured MCP servers without secrets.")
     remove_parser = mcp_subparsers.add_parser("remove", help="Remove one configured MCP server.")
     remove_parser.add_argument("name")
+    trace_parser = subparsers.add_parser("trace", help="Inspect or export local Insights traces.")
+    _add_trace_location_arguments(trace_parser)
+    trace_subparsers = trace_parser.add_subparsers(dest="trace_command")
+    trace_list_parser = trace_subparsers.add_parser("list", help="List trace runs for one session.")
+    _add_trace_location_arguments(trace_list_parser)
+    trace_show_parser = trace_subparsers.add_parser("show", help="Show a terminal report for one trace run.")
+    trace_show_parser.add_argument("run_id", metavar="RUN-ID")
+    _add_trace_location_arguments(trace_show_parser)
+    trace_export_parser = trace_subparsers.add_parser("export", help="Export one trace run.")
+    trace_export_parser.add_argument("run_id", metavar="RUN-ID")
+    trace_export_parser.add_argument("--format", choices=("json", "markdown"), required=True)
+    trace_export_parser.add_argument("--output", type=Path, required=True, metavar="PATH")
+    trace_export_parser.add_argument("--force", action="store_true", help="Overwrite an existing output file.")
+    _add_trace_location_arguments(trace_export_parser)
 
     parser.add_argument("--project", default=".", help="Project root for tools and AGENTS.md.")
     parser.add_argument("--data-root", default=None, help="Directory for FirstCoder session data.")
@@ -71,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--message", default=None, help="Single user message. Reads stdin when omitted.")
     parser.add_argument("--interactive", action="store_true", help="Run a line-oriented interactive session.")
     parser.add_argument("--tui", action="store_true", help="Run the Textual TUI.")
+    parser.add_argument("--insights", action="store_true", help="Enable local Insights tracing.")
     parser.add_argument("--auto-approve", action="store_true", help="Automatically answer permission confirmations with allow_once.")
     parser.add_argument("--max-tool-rounds", type=_positive_int, default=None, help="Override per-turn tool round limit.")
     parser.add_argument(
@@ -98,6 +122,8 @@ def main(
         return run_config_command(args)
     if args.command == "mcp":
         return run_mcp_command(args)
+    if args.command == "trace":
+        return run_trace_command(args)
 
     if args.tui or (args.message is None and stdin_text is None and sys.stdin.isatty() and not args.interactive):
         config = CliConfig(
@@ -108,6 +134,7 @@ def main(
             message="",
             max_tool_rounds=args.max_tool_rounds,
             benchmark=args.benchmark,
+            insights=args.insights,
         )
         try:
             app = create_cli_app(config)
@@ -126,6 +153,7 @@ def main(
             message="",
             max_tool_rounds=args.max_tool_rounds,
             benchmark=args.benchmark,
+            insights=args.insights,
         )
         try:
             app = create_cli_app(config)
@@ -149,6 +177,7 @@ def main(
         message=message,
         max_tool_rounds=args.max_tool_rounds,
         benchmark=args.benchmark,
+        insights=args.insights,
     )
     run = runner or run_single_turn
     try:
@@ -190,6 +219,7 @@ def run_benchmark_turn(config: CliConfig) -> str:
 
 
 def create_cli_app(config: CliConfig):
+    app_config = load_config(config.provider_name, project_root=config.project_root)
     provider = None
     if config.provider_name is not None:
         from firstcoder.providers.factory import create_provider
@@ -200,6 +230,8 @@ def create_cli_app(config: CliConfig):
         data_root=config.data_root,
         provider=provider,
         session_id=config.session_id,
+        app_config=app_config,
+        insights_enabled=config.insights,
     )
     if config.max_tool_rounds is not None:
         app.chat_runner.limits = AgentLoopLimits.default().with_max_tool_rounds(config.max_tool_rounds)
@@ -229,6 +261,7 @@ def run_config_command(args: argparse.Namespace) -> int:
         print(f"model: {_effective_model(config)}")
         print(f"base_url: {_effective_base_url(config)}")
         print(f"parallel_tool_calls: {_effective_parallel_tool_calls(config)}")
+        print(f"insights: {'enabled' if config.insights_enabled() else 'disabled'}")
         print("config_files:")
         for path in config.loaded_config_paths:
             print(f"  - {path}")
@@ -291,6 +324,112 @@ def run_mcp_command(args: argparse.Namespace) -> int:
     except McpConfigStoreError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+
+
+def run_trace_command(args: argparse.Namespace) -> int:
+    """Read or export Insights traces without changing session data."""
+
+    if args.trace_command is None:
+        print("error: choose trace list, show, or export", file=sys.stderr)
+        return 2
+    session_id = args.session_id
+    if not session_id:
+        print("error: --session-id is required for trace commands", file=sys.stderr)
+        return 2
+
+    project_root = Path(args.project)
+    data_root = Path(args.data_root) if args.data_root is not None else project_root / ".firstcoder"
+    session_path = data_root / "sessions" / f"{session_id}.jsonl"
+    if not session_path.is_file():
+        print(f"error: session not found: {session_id}", file=sys.stderr)
+        return 1
+
+    try:
+        reader = TraceReader(store=JsonlSessionStore(data_root))
+        runs = reader.list_runs(session_id)
+    except (OSError, ValueError):
+        print(f"error: could not read session: {session_id}", file=sys.stderr)
+        return 1
+
+    if args.trace_command == "list":
+        ordered_runs = sorted(runs, key=lambda run: (run.started_at or "", run.run_id))
+        if not ordered_runs:
+            print(f"No trace runs found for session: {session_id}")
+            return 0
+        print("RUN ID\tSTATUS\tCOMPLETE\tDURATION\tSTARTED\tNAME")
+        for run in ordered_runs:
+            report = build_run_report(run)
+            run_data = report["run"]
+            print(
+                "\t".join(
+                    (
+                        _trace_value(run_data["run_id"]),
+                        _trace_value(run_data["status"], fallback="unknown"),
+                        "yes" if run_data["is_complete"] else "no",
+                        _trace_duration(run_data["duration_ms"]),
+                        _trace_value(run_data["started_at"]),
+                        _trace_value(run_data["name"]),
+                    )
+                )
+            )
+        return 0
+
+    run = next((candidate for candidate in runs if candidate.run_id == args.run_id), None)
+    if run is None:
+        print(f"error: trace run not found: {args.run_id}", file=sys.stderr)
+        return 1
+    if args.trace_command == "show":
+        print(render_text_report(run))
+        return 0
+    if args.trace_command == "export":
+        output_path: Path = args.output
+        if output_path.exists() and not args.force:
+            print(f"error: output file already exists: {output_path}", file=sys.stderr)
+            print("use --force to overwrite", file=sys.stderr)
+            return 1
+        if args.format == "json":
+            content = json.dumps(build_run_report(run), ensure_ascii=False, indent=2) + "\n"
+        else:
+            content = render_markdown_report(run)
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "w" if args.force else "x"
+            with output_path.open(mode, encoding="utf-8", newline="\n") as output_file:
+                output_file.write(content)
+        except FileExistsError:
+            print(f"error: output file already exists: {output_path}", file=sys.stderr)
+            print("use --force to overwrite", file=sys.stderr)
+            return 1
+        except OSError:
+            print(f"error: could not write output file: {output_path}", file=sys.stderr)
+            return 1
+        print(f"Exported trace report: {output_path}")
+        return 0
+
+    print(f"error: unknown trace command: {args.trace_command}", file=sys.stderr)
+    return 2
+
+
+def _add_trace_location_arguments(parser: argparse.ArgumentParser) -> None:
+    """Allow common trace location flags before or after the trace action."""
+
+    parser.add_argument("--project", default=argparse.SUPPRESS, help="Project root containing .firstcoder.")
+    parser.add_argument("--data-root", default=argparse.SUPPRESS, help="Directory for FirstCoder session data.")
+    parser.add_argument("--session-id", default=argparse.SUPPRESS, help="Session id whose traces are read.")
+
+
+def _trace_value(value: object, *, fallback: str = "N/A") -> str:
+    if value is None or value == "":
+        return fallback
+    return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _trace_duration(value: object) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, (int, float)):
+        return f"{value:g} ms"
+    return f"{value} ms"
 
 
 def _key_values(values: list[str], option: str) -> dict[str, str]:

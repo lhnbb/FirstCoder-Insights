@@ -14,30 +14,39 @@ import json
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 import anyio
 
+from firstcoder.insights.facade import SafeTraceRecorder, bind_trace_run
+from firstcoder.insights.models import TraceStatus
+from firstcoder.insights.provider import trace_chat_provider
+from firstcoder.insights.tool_execution import trace_tool_execution_events
 from firstcoder.runtime.cancellation import CancellationToken
+from firstcoder.runtime.cancellation import AgentCancelledError
 from firstcoder.tools.hidden import HIDDEN_TOOL_STATUS_NAMES
 from firstcoder.agent.loop import AgentLoop, ToolExecutionEvent
 from firstcoder.agent.loop_limits import AgentLoopLimits
 from firstcoder.agent.session import AgentSession
-from firstcoder.agent.user_input import AgentTurnStatus
+from firstcoder.agent.user_input import AgentTurnResult, AgentTurnStatus
 from firstcoder.runtime.user_input import UserInputRequest
 from firstcoder.context.context_builder import ContextBuilder
 from firstcoder.context.models import AgentMessage, MessagePart, SessionView
 from firstcoder.context.runtime_state import SessionRuntimeState
 from firstcoder.permissions.types import PermissionMode
 from firstcoder.providers.base import ChatProvider
+from firstcoder.providers.errors import ProviderError, ProviderErrorKind
 from firstcoder.providers.types import ChatResponse, ChatStreamEvent
 from firstcoder.tools.types import Tool
 
 
 _DEFAULT_MAX_TOOL_ROUNDS = object()
+_TraceResult = TypeVar("_TraceResult")
+TraceRecorderFactory = Callable[[AgentSession], SafeTraceRecorder]
 
 
 @dataclass(slots=True)
+# 业务含义：用户执行 /new、/resume、/fork 后，当前聊天会话会变；这个对象负责让所有入口都跟着变。
 class CurrentSessionState:
     """可替换的当前 session 代理。
 
@@ -75,6 +84,7 @@ class CurrentSessionState:
 
 
 @dataclass(slots=True)
+# App 层的聊天入口；每次用户输入都会创建 AgentLoop，把执行交给 agent 层。
 class AgentChatRunner:
     """普通聊天入口，把当前 session 交给 AgentLoop 执行一轮。"""
 
@@ -93,13 +103,17 @@ class AgentChatRunner:
     last_pending_input: UserInputRequest | None = None
     stream_event_handler: Callable[[ChatStreamEvent], None] | None = None
     tool_event_handler: Callable[[ToolExecutionEvent], None] | None = None
+    trace_recorder_factory: TraceRecorderFactory | None = None
     pending_guidance: list[str] = field(default_factory=list)
     _guidance_lock: threading.Lock = field(default_factory=threading.Lock)
     _cancellation_lock: threading.Lock = field(default_factory=threading.Lock)
     _active_cancellation_token: CancellationToken | None = None
 
+    def __post_init__(self) -> None:
+        self.provider = self._decorate_provider(self.provider)
+
     def set_provider(self, provider: ChatProvider, *, use_streaming: bool) -> None:
-        self.provider = provider
+        self.provider = self._decorate_provider(provider)
         self.use_streaming = use_streaming
         self.last_stream_events = []
 
@@ -147,7 +161,12 @@ class AgentChatRunner:
         cancellation_token = self._begin_cancellable_turn()
         loop = self._create_loop(cancellation_token)
         try:
-            result = loop.run_user_turn_interactive(content, attachments=attachments)
+            result = self._execute_traced(
+                lambda: loop.run_user_turn_interactive(content, attachments=attachments),
+                entrypoint="run_user_turn",
+                streaming=False,
+                resume=False,
+            )
         finally:
             self._finish_cancellable_turn(cancellation_token)
         self.last_stream_events = []
@@ -170,7 +189,12 @@ class AgentChatRunner:
         cancellation_token = self._begin_cancellable_turn()
         loop = self._create_loop(cancellation_token)
         try:
-            result = loop.resume_with_user_input(request_id, answer)
+            result = self._execute_traced(
+                lambda: loop.resume_with_user_input(request_id, answer),
+                entrypoint="resume_with_user_input",
+                streaming=False,
+                resume=True,
+            )
         finally:
             self._finish_cancellable_turn(cancellation_token)
         self.last_stream_events = []
@@ -203,9 +227,14 @@ class AgentChatRunner:
             self.last_display_lines = []
             self.last_stream_events = []
             try:
-                response = await anyio.to_thread.run_sync(
-                    _run_coroutine_in_thread,
-                    loop.run_user_turn_streaming(content, attachments=attachments),
+                response = await self._aexecute_traced(
+                    lambda: anyio.to_thread.run_sync(
+                        _run_coroutine_in_thread,
+                        loop.run_user_turn_streaming(content, attachments=attachments),
+                    ),
+                    entrypoint="arun_user_turn",
+                    streaming=True,
+                    resume=False,
                 )
             finally:
                 self._finish_cancellable_turn(cancellation_token)
@@ -229,9 +258,14 @@ class AgentChatRunner:
             self.last_display_lines = []
             self.last_stream_events = []
             try:
-                result = await anyio.to_thread.run_sync(
-                    _run_coroutine_in_thread,
-                    loop.resume_with_user_input_streaming(request_id, answer),
+                result = await self._aexecute_traced(
+                    lambda: anyio.to_thread.run_sync(
+                        _run_coroutine_in_thread,
+                        loop.resume_with_user_input_streaming(request_id, answer),
+                    ),
+                    entrypoint="aresume_with_user_input",
+                    streaming=True,
+                    resume=True,
                 )
             finally:
                 self._finish_cancellable_turn(cancellation_token)
@@ -250,7 +284,96 @@ class AgentChatRunner:
 
         return self.tools_provider() if self.tools_provider is not None else self.tools
 
+    def _decorate_provider(self, provider: ChatProvider) -> ChatProvider:
+        if self.trace_recorder_factory is None:
+            return provider
+        return trace_chat_provider(provider)
+
+    def _execute_traced(
+        self,
+        execute: Callable[[], _TraceResult],
+        *,
+        entrypoint: str,
+        streaming: bool,
+        resume: bool,
+    ) -> _TraceResult:
+        trace = self._start_trace_run(
+            entrypoint=entrypoint,
+            streaming=streaming,
+            resume=resume,
+        )
+        if trace is None:
+            return execute()
+        recorder, run_id = trace
+        try:
+            with bind_trace_run(recorder, run_id):
+                result = execute()
+        except BaseException as exc:
+            status, stop_reason = _trace_exception_outcome(exc)
+            recorder.complete_run(run_id, status=status, stop_reason=stop_reason)
+            raise
+        status, stop_reason = _trace_result_outcome(result)
+        recorder.complete_run(run_id, status=status, stop_reason=stop_reason)
+        return result
+
+    async def _aexecute_traced(
+        self,
+        execute: Callable[[], Any],
+        *,
+        entrypoint: str,
+        streaming: bool,
+        resume: bool,
+    ) -> _TraceResult:
+        trace = self._start_trace_run(
+            entrypoint=entrypoint,
+            streaming=streaming,
+            resume=resume,
+        )
+        if trace is None:
+            return await execute()
+        recorder, run_id = trace
+        try:
+            with bind_trace_run(recorder, run_id):
+                result = await execute()
+        except BaseException as exc:
+            status, stop_reason = _trace_exception_outcome(exc)
+            recorder.complete_run(run_id, status=status, stop_reason=stop_reason)
+            raise
+        status, stop_reason = _trace_result_outcome(result)
+        recorder.complete_run(run_id, status=status, stop_reason=stop_reason)
+        return result
+
+    def _start_trace_run(
+        self,
+        *,
+        entrypoint: str,
+        streaming: bool,
+        resume: bool,
+    ) -> tuple[SafeTraceRecorder, str] | None:
+        factory = self.trace_recorder_factory
+        if factory is None:
+            return None
+        session = self.current_session.session
+        try:
+            recorder = factory(session)
+        except Exception:
+            return None
+        run_id = recorder.start_run(
+            attributes={
+                "entrypoint": entrypoint,
+                "current_turn": session.current_turn,
+                "streaming": streaming,
+                "resume": resume,
+            }
+        )
+        if run_id is None:
+            return None
+        return recorder, run_id
+
     def _create_loop(self, cancellation_token: CancellationToken, *, streaming: bool = False) -> AgentLoop:
+        tool_event_handler = self.tool_event_handler
+        if self.trace_recorder_factory is not None:
+            tool_event_handler = trace_tool_execution_events(tool_event_handler)
         kwargs = {
             "session": self.current_session.session,
             "provider": self.provider,
@@ -258,7 +381,7 @@ class AgentChatRunner:
             "context_builder": self.context_builder,
             "context_manager": self.context_manager,
             "limits": self.limits,
-            "tool_event_handler": self.tool_event_handler,
+            "tool_event_handler": tool_event_handler,
             "guidance_provider": self.drain_guidance,
             "cancellation_token": cancellation_token,
             **self._legacy_max_tool_rounds_kwargs(),
@@ -305,6 +428,36 @@ def _display_lines_from_messages(messages: list[AgentMessage]) -> list[str]:
 
 def _run_coroutine_in_thread(coro):
     return asyncio.run(coro)
+
+
+def _trace_result_outcome(result: Any) -> tuple[TraceStatus, str]:
+    if isinstance(result, AgentTurnResult):
+        if result.status == AgentTurnStatus.WAITING_FOR_USER_INPUT:
+            return TraceStatus.WAITING, AgentTurnStatus.WAITING_FOR_USER_INPUT.value
+        response = result.response
+    elif isinstance(result, ChatResponse):
+        response = result
+    else:
+        return TraceStatus.SUCCESS, "completed"
+
+    if response is None:
+        return TraceStatus.SUCCESS, "completed"
+    stop_reason = response.finish_reason or "completed"
+    if stop_reason == AgentTurnStatus.WAITING_FOR_USER_INPUT.value:
+        return TraceStatus.WAITING, stop_reason
+    if stop_reason == "interrupted" or (
+        isinstance(response.raw, dict) and response.raw.get("interrupted") is True
+    ):
+        return TraceStatus.CANCELLED, stop_reason
+    return TraceStatus.SUCCESS, stop_reason
+
+
+def _trace_exception_outcome(exc: BaseException) -> tuple[TraceStatus, str]:
+    if isinstance(exc, (asyncio.CancelledError, AgentCancelledError)):
+        return TraceStatus.CANCELLED, "cancelled"
+    if isinstance(exc, ProviderError) and exc.kind == ProviderErrorKind.USER_ABORT:
+        return TraceStatus.CANCELLED, exc.kind.value
+    return TraceStatus.ERROR, type(exc).__name__
 
 
 def _assistant_lines(parts: list[MessagePart]) -> list[str]:

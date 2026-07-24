@@ -1,0 +1,224 @@
+{
+  "benchmark": "firstcoder_insights_trace_ab",
+  "config": {
+    "iterations": 10,
+    "max_overhead_percent": null,
+    "provider_delay_ms": 20.0,
+    "tool_delay_ms": 5.0,
+    "warmup": 2
+  },
+  "environment": {
+    "perf_counter_resolution_ns": 100,
+    "platform": "Windows-11-10.0.22000-SP0",
+    "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "python": "3.12.12"
+  },
+  "failure_degradation": {
+    "business_semantics_match": true,
+    "scenario": "SafeTraceRecorder disables after start_run persistence failure",
+    "warning_count": 1
+  },
+  "gate": {
+    "configured": false,
+    "max_overhead_percent": null,
+    "passed": true
+  },
+  "measurement": {
+    "clock": "perf_counter_ns",
+    "order": "pair order alternates each iteration",
+    "timed_region": "AgentChatRunner.run_user_turn only"
+  },
+  "raw_samples": [
+    {
+      "condition": "off",
+      "elapsed_ns": 88919200,
+      "iteration": 0,
+      "order": 0,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 129164500,
+      "iteration": 0,
+      "order": 1,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 130293500,
+      "iteration": 1,
+      "order": 0,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 85932900,
+      "iteration": 1,
+      "order": 1,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 87693300,
+      "iteration": 2,
+      "order": 0,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 126825600,
+      "iteration": 2,
+      "order": 1,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 130838800,
+      "iteration": 3,
+      "order": 0,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 89542500,
+      "iteration": 3,
+      "order": 1,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 89248600,
+      "iteration": 4,
+      "order": 0,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 131879800,
+      "iteration": 4,
+      "order": 1,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 129812900,
+      "iteration": 5,
+      "order": 0,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 90119900,
+      "iteration": 5,
+      "order": 1,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 87525500,
+      "iteration": 6,
+      "order": 0,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 129296900,
+      "iteration": 6,
+      "order": 1,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 131644700,
+      "iteration": 7,
+      "order": 0,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 87801400,
+      "iteration": 7,
+      "order": 1,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 91466600,
+      "iteration": 8,
+      "order": 0,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 130109300,
+      "iteration": 8,
+      "order": 1,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "on",
+      "elapsed_ns": 130806500,
+      "iteration": 9,
+      "order": 0,
+      "trace_event_count": 8,
+      "trace_jsonl_bytes": 4411
+    },
+    {
+      "condition": "off",
+      "elapsed_ns": 89844400,
+      "iteration": 9,
+      "order": 1,
+      "trace_event_count": 0,
+      "trace_jsonl_bytes": 0
+    }
+  ],
+  "schema_version": 1,
+  "semantics": {
+    "final_artifact_content": "FirstCoder Insights benchmark artifact\n",
+    "measured_off_on_match": true,
+    "provider_calls_per_run": 2,
+    "tool_executions_per_run": 1,
+    "warmup_match": true
+  },
+  "summary": {
+    "absolute_overhead_ms": 41.1175,
+    "absolute_overhead_ns": 41117500.0,
+    "conditions": {
+      "off": {
+        "median_ms": 89.0839,
+        "median_ns": 89083900.0,
+        "p95_ms": 91.4666,
+        "p95_ns": 91466600.0,
+        "trace_event_count_per_run": 0,
+        "trace_jsonl_bytes_per_run": 0
+      },
+      "on": {
+        "median_ms": 130.2014,
+        "median_ns": 130201400.0,
+        "p95_ms": 131.8798,
+        "p95_ns": 131879800.0,
+        "trace_event_count_per_run": 8,
+        "trace_jsonl_bytes_per_run": 4411
+      }
+    },
+    "percent_overhead": 46.15592716529025
+  }
+}

@@ -31,11 +31,25 @@ class JsonlSessionStore:
         self.sessions_dir = self.root / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
-    def append_event(self, event: SessionEvent) -> None:
+    def append_event(
+        self,
+        event: SessionEvent,
+        *,
+        maintain_index: bool = True,
+    ) -> None:
+        """Append an event, optionally skipping the user-visible catalog cache.
+
+        Callers may disable index maintenance for auxiliary events that do not
+        affect any ``SessionRecord`` field. The event is still persisted in the
+        canonical session JSONL and remains available to specialized readers.
+        """
+
         path = self._session_path(event.session_id)
         with path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(event.to_dict(), ensure_ascii=False, sort_keys=True))
             file.write("\n")
+        if not maintain_index:
+            return
         from firstcoder.session.index import SessionIndex
 
         SessionIndex(self.root).update_event(event)

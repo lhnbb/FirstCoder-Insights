@@ -1,0 +1,102 @@
+{
+  "benchmark": "firstcoder_insights_storage_isolation",
+  "clock": "perf_counter_ns",
+  "derived": {
+    "full_minus_jsonl_median_run_ns": 53171350.0,
+    "index_share_of_full_percent": 83.58974968314322
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.22000-SP0",
+    "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "python": "3.12.12"
+  },
+  "events_per_run": 8,
+  "iterations": 20,
+  "schema_version": 1,
+  "summary": {
+    "append_event_with_index": {
+      "median_per_event_ms": 7.8424,
+      "median_per_event_ns": 7842400.0,
+      "median_per_run_ms": 63.12,
+      "median_per_run_ns": 63120000.0,
+      "raw_run_ns": [
+        71914400,
+        64254400,
+        70471400,
+        71610500,
+        80443900,
+        61757200,
+        73503000,
+        57646700,
+        63378100,
+        66890700,
+        66930000,
+        58819700,
+        55000300,
+        62861900,
+        57822500,
+        53244300,
+        50907600,
+        58721000,
+        57724100,
+        100364900
+      ]
+    },
+    "jsonl_append_only": {
+      "median_per_event_ms": 1.2945,
+      "median_per_event_ns": 1294500.0,
+      "median_per_run_ms": 9.94865,
+      "median_per_run_ns": 9948650.0,
+      "raw_run_ns": [
+        9947300,
+        10658600,
+        12941700,
+        9826900,
+        9950000,
+        10522800,
+        9901700,
+        10963800,
+        11551900,
+        11048000,
+        8836100,
+        8782200,
+        10748800,
+        9262100,
+        10374000,
+        9448500,
+        8990600,
+        8628300,
+        8879600,
+        15784500
+      ]
+    },
+    "session_index_update_only": {
+      "median_per_event_ms": 6.40845,
+      "median_per_event_ns": 6408450.0,
+      "median_per_run_ms": 52.76185,
+      "median_per_run_ns": 52761850.0,
+      "raw_run_ns": [
+        42708300,
+        53437000,
+        56455700,
+        52317600,
+        57473400,
+        50861400,
+        53206100,
+        54747000,
+        54539700,
+        55209500,
+        44064100,
+        44819000,
+        56299800,
+        57508800,
+        47387200,
+        45216700,
+        45108100,
+        46998000,
+        50009700,
+        57856700
+      ]
+    }
+  }
+}
