@@ -91,6 +91,19 @@ class AppConfig:
                 return value
         return default
 
+    def insights_enabled(self) -> bool:
+        """Return whether opt-in Insights tracing is enabled."""
+
+        for config in (self.project_config, self.global_config):
+            if not config or "insights" not in config:
+                continue
+            insights = config["insights"]
+            if not isinstance(insights, dict):
+                raise ValueError("[insights] configuration must be a table")
+            if "enabled" in insights:
+                return _bool_value_from_raw(insights["enabled"])
+        return False
+
     def mcp_config(self) -> dict[str, Any]:
         """返回按服务器名合并的原始 MCP 配置，项目配置完整覆盖同名全局配置。"""
 
@@ -204,6 +217,9 @@ def render_default_config() -> str:
             "",
             "[ui]",
             'theme = "default"',
+            "",
+            "[insights]",
+            "enabled = false",
             "",
         ]
     )

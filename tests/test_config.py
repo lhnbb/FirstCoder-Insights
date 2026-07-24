@@ -65,6 +65,21 @@ def test_load_config_argument_overrides_environment(monkeypatch):
     assert config.provider_name == "deepseek"
 
 
+def test_insights_enabled_uses_project_then_global_then_default():
+    assert AppConfig(provider_name="openai", env={}).insights_enabled() is False
+    assert AppConfig(
+        provider_name="openai",
+        env={},
+        global_config={"insights": {"enabled": True}},
+    ).insights_enabled() is True
+    assert AppConfig(
+        provider_name="openai",
+        env={},
+        global_config={"insights": {"enabled": True}},
+        project_config={"insights": {"enabled": False}},
+    ).insights_enabled() is False
+
+
 def test_create_provider_from_config_uses_preset_values():
     config = AppConfig(
         provider_name="deepseek",
@@ -184,6 +199,7 @@ def test_render_default_config_uses_api_key_env_not_plain_secret():
     assert "api_key_env" in content
     assert "api_key =" not in content
     assert "parallel_tool_calls = true" in content
+    assert "[insights]\nenabled = false" in content
 
 
 def test_default_global_config_path_respects_xdg_config_home(tmp_path, monkeypatch):

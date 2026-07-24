@@ -1,9 +1,13 @@
+import json
 from pathlib import Path
 
 from dataclasses import dataclass, field
 
 import firstcoder.cli as cli
 from firstcoder.cli import CliConfig, main, read_message, run_repl
+from firstcoder.config.settings import AppConfig
+from firstcoder.context.events import SessionEvent
+from firstcoder.context.store import JsonlSessionStore
 
 
 @dataclass
@@ -82,6 +86,7 @@ def test_main_runs_single_message_with_injected_runner(tmp_path: Path, capsys):
             "cli_test",
             "--message",
             "solve it",
+            "--insights",
         ],
         runner=fake_runner,
     )
@@ -97,6 +102,7 @@ def test_main_runs_single_message_with_injected_runner(tmp_path: Path, capsys):
             message="solve it",
             max_tool_rounds=None,
             benchmark=False,
+            insights=True,
         )
     ]
 
@@ -191,6 +197,7 @@ def test_main_config_show_uses_project_config_without_leaking_key(tmp_path: Path
     assert "model: yurenapi/gpt-5.5" in output
     assert "base_url: https://yurenapi.cn/v1" in output
     assert "parallel_tool_calls: true" in output
+    assert "insights: disabled" in output
     assert "secret-key" not in output
 
 
@@ -213,6 +220,7 @@ def test_main_tui_runs_textual_app(monkeypatch, tmp_path: Path):
             "--session-id",
             "tui_test",
             "--tui",
+            "--insights",
             "--max-tool-rounds",
             "3",
         ]
@@ -229,8 +237,87 @@ def test_main_tui_runs_textual_app(monkeypatch, tmp_path: Path):
             message="",
             max_tool_rounds=3,
             benchmark=False,
+            insights=True,
         )
     ]
+
+
+def test_main_interactive_passes_insights_to_app_creation(monkeypatch, tmp_path: Path):
+    seen: list[CliConfig] = []
+    chat_runner = FakeChatRunner(replies=[])
+
+    def fake_create_cli_app(config: CliConfig):
+        seen.append(config)
+        return type("InteractiveApp", (), {"chat_runner": chat_runner})()
+
+    monkeypatch.setattr(cli, "create_cli_app", fake_create_cli_app)
+
+    exit_code = main(
+        ["--project", str(tmp_path), "--interactive", "--insights"],
+        stdin_text="/exit\n",
+    )
+
+    assert exit_code == 0
+    assert seen[0].insights is True
+
+
+def test_create_cli_app_resolves_cli_and_config_insights_priority(monkeypatch, tmp_path: Path):
+    created: list[dict[str, object]] = []
+
+    def fake_create_firstcoder_app(**kwargs):
+        created.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(cli, "create_firstcoder_app", fake_create_firstcoder_app)
+    monkeypatch.setattr(
+        cli,
+        "load_config",
+        lambda *_args, **_kwargs: AppConfig(
+            provider_name="openai",
+            env={},
+            global_config={"insights": {"enabled": True}},
+        ),
+    )
+
+    cli.create_cli_app(
+        CliConfig(
+            project_root=tmp_path,
+            data_root=None,
+            session_id=None,
+            provider_name=None,
+            message="",
+        )
+    )
+    assert created[-1]["insights_enabled"] is False
+    assert created[-1]["app_config"].insights_enabled() is True
+
+    monkeypatch.setattr(
+        cli,
+        "load_config",
+        lambda *_args, **_kwargs: AppConfig(provider_name="openai", env={}),
+    )
+    cli.create_cli_app(
+        CliConfig(
+            project_root=tmp_path,
+            data_root=None,
+            session_id=None,
+            provider_name=None,
+            message="",
+            insights=True,
+        )
+    )
+    assert created[-1]["insights_enabled"] is True
+
+    cli.create_cli_app(
+        CliConfig(
+            project_root=tmp_path,
+            data_root=None,
+            session_id=None,
+            provider_name=None,
+            message="",
+        )
+    )
+    assert created[-1]["insights_enabled"] is False
 
 
 def test_run_repl_sends_multiple_user_messages(capsys):
@@ -445,3 +532,283 @@ def test_mcp_add_validates_remote_and_key_value_options(tmp_path: Path, monkeypa
     assert "--env is only supported" in capsys.readouterr().err
     assert main(["mcp", "add", "remote", "--url", "https://example.test/mcp", "--header", "broken"]) == 2
     assert "KEY=VALUE" in capsys.readouterr().err
+
+
+def test_trace_list_is_stably_sorted_and_shows_summary_fields(tmp_path: Path, capsys) -> None:
+    data_root = tmp_path / "data"
+    _write_trace_session(
+        data_root,
+        "sess_trace",
+        [
+            _trace_event(
+                "1",
+                "trace_run_started",
+                {"run_id": "run_z", "name": "later", "started_at": "2026-07-24T02:00:00Z"},
+            ),
+            _trace_event(
+                "2",
+                "trace_run_completed",
+                {
+                    "run_id": "run_z",
+                    "name": "later",
+                    "status": "success",
+                    "ended_at": "2026-07-24T02:00:01Z",
+                    "duration_ms": 1000,
+                },
+            ),
+            _trace_event(
+                "3",
+                "trace_run_started",
+                {"run_id": "run_b", "name": "同一时刻 B", "started_at": "2026-07-24T01:00:00Z"},
+            ),
+            _trace_event(
+                "4",
+                "trace_run_started",
+                {"run_id": "run_a", "name": "same A", "started_at": "2026-07-24T01:00:00Z"},
+            ),
+        ],
+    )
+
+    exit_code = main(
+        [
+            "trace",
+            "list",
+            "--project",
+            str(tmp_path),
+            "--data-root",
+            str(data_root),
+            "--session-id",
+            "sess_trace",
+        ]
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 0
+    assert lines[0] == "RUN ID\tSTATUS\tCOMPLETE\tDURATION\tSTARTED\tNAME"
+    assert [line.split("\t", 1)[0] for line in lines[1:]] == ["run_a", "run_b", "run_z"]
+    assert lines[-1] == "run_z\tsuccess\tyes\t1000 ms\t2026-07-24T02:00:00Z\tlater"
+
+
+def test_trace_list_empty_session_is_success_and_does_not_change_session(tmp_path: Path, capsys) -> None:
+    data_root = tmp_path / ".firstcoder"
+    session_path = data_root / "sessions" / "sess_empty.jsonl"
+    session_path.parent.mkdir(parents=True)
+    session_path.write_text("", encoding="utf-8")
+    before = session_path.stat().st_mtime_ns
+
+    exit_code = main(["trace", "list", "--project", str(tmp_path), "--session-id", "sess_empty"])
+
+    assert exit_code == 0
+    assert capsys.readouterr().out == "No trace runs found for session: sess_empty\n"
+    assert session_path.stat().st_mtime_ns == before
+    assert not (data_root / "session_index.json").exists()
+
+
+def test_trace_show_uses_existing_text_renderer(tmp_path: Path, capsys) -> None:
+    data_root = tmp_path / "data"
+    _write_trace_session(
+        data_root,
+        "sess_show",
+        [
+            _trace_event(
+                "1",
+                "trace_run_started",
+                {"run_id": "run_show", "name": "demo", "started_at": "2026-07-24T01:00:00Z"},
+            ),
+            _trace_event(
+                "2",
+                "trace_run_completed",
+                {
+                    "run_id": "run_show",
+                    "status": "success",
+                    "ended_at": "2026-07-24T01:00:00.250Z",
+                    "duration_ms": 250,
+                },
+            ),
+        ],
+    )
+
+    exit_code = main(
+        [
+            "--data-root",
+            str(data_root),
+            "--session-id",
+            "sess_show",
+            "trace",
+            "show",
+            "run_show",
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "FirstCoder Insights: demo" in output
+    assert "Run: run_show" in output
+    assert "Duration: 250 ms" in output
+
+
+def test_trace_export_json_is_utf8_parseable_and_markdown_uses_renderer(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    data_root = tmp_path / "data"
+    _write_trace_session(
+        data_root,
+        "sess_export",
+        [
+            _trace_event(
+                "1",
+                "trace_run_started",
+                {"run_id": "run_export", "name": "中文演示", "started_at": "2026-07-24T01:00:00Z"},
+            )
+        ],
+    )
+    json_path = tmp_path / "exports" / "trace.json"
+    markdown_path = tmp_path / "exports" / "trace.md"
+
+    assert (
+        main(
+            [
+                "trace",
+                "export",
+                "run_export",
+                "--format",
+                "json",
+                "--output",
+                str(json_path),
+                "--data-root",
+                str(data_root),
+                "--session-id",
+                "sess_export",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "trace",
+                "export",
+                "run_export",
+                "--format",
+                "markdown",
+                "--output",
+                str(markdown_path),
+                "--data-root",
+                str(data_root),
+                "--session-id",
+                "sess_export",
+            ]
+        )
+        == 0
+    )
+
+    report = json.loads(json_path.read_text(encoding="utf-8"))
+    assert report["run"]["run_id"] == "run_export"
+    assert report["run"]["name"] == "中文演示"
+    assert "\\u4e2d" not in json_path.read_text(encoding="utf-8")
+    assert markdown_path.read_text(encoding="utf-8").startswith("# FirstCoder Insights: 中文演示\n")
+    output = capsys.readouterr().out
+    assert f"Exported trace report: {json_path}" in output
+    assert f"Exported trace report: {markdown_path}" in output
+
+
+def test_trace_export_refuses_existing_file_and_force_overwrites(tmp_path: Path, capsys) -> None:
+    data_root = tmp_path / "data"
+    _write_trace_session(
+        data_root,
+        "sess_force",
+        [_trace_event("1", "trace_run_started", {"run_id": "run_force", "name": "fresh"})],
+    )
+    output_path = tmp_path / "trace.json"
+    output_path.write_text("keep me", encoding="utf-8")
+    base_args = [
+        "trace",
+        "export",
+        "run_force",
+        "--format",
+        "json",
+        "--output",
+        str(output_path),
+        "--data-root",
+        str(data_root),
+        "--session-id",
+        "sess_force",
+    ]
+
+    assert main(base_args) == 1
+    assert output_path.read_text(encoding="utf-8") == "keep me"
+    assert "already exists" in capsys.readouterr().err
+
+    assert main([*base_args, "--force"]) == 0
+    assert json.loads(output_path.read_text(encoding="utf-8"))["run"]["run_id"] == "run_force"
+
+
+def test_trace_unknown_session_and_run_return_errors_without_creating_data_root(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    missing_root = tmp_path / "missing"
+
+    assert (
+        main(
+            ["trace", "list", "--data-root", str(missing_root), "--session-id", "unknown_session"]
+        )
+        == 1
+    )
+    assert "session not found: unknown_session" in capsys.readouterr().err
+    assert not missing_root.exists()
+
+    data_root = tmp_path / "data"
+    _write_trace_session(
+        data_root,
+        "sess_known",
+        [_trace_event("1", "trace_run_started", {"run_id": "known_run", "name": "safe"})],
+    )
+    assert (
+        main(
+            [
+                "trace",
+                "show",
+                "unknown_run",
+                "--data-root",
+                str(data_root),
+                "--session-id",
+                "sess_known",
+            ]
+        )
+        == 1
+    )
+    error = capsys.readouterr().err
+    assert "trace run not found: unknown_run" in error
+    assert "safe" not in error
+
+
+def test_trace_requires_session_id(tmp_path: Path, capsys) -> None:
+    assert main(["trace", "list", "--data-root", str(tmp_path)]) == 2
+    assert "--session-id is required" in capsys.readouterr().err
+
+
+def _write_trace_session(
+    data_root: Path,
+    session_id: str,
+    events: list[SessionEvent],
+) -> None:
+    store = JsonlSessionStore(data_root)
+    for event in events:
+        event.session_id = session_id
+        store.append_event(event, maintain_index=False)
+
+
+def _trace_event(
+    event_id: str,
+    event_type: str,
+    payload: dict[str, object],
+) -> SessionEvent:
+    return SessionEvent(
+        id=event_id,
+        session_id="placeholder",
+        type=event_type,
+        payload=payload,
+        created_at=f"2026-07-24T00:00:0{event_id}Z",
+    )

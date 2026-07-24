@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from collections.abc import Callable
 from typing import Protocol
 
 from firstcoder.agent.loop_limits import AgentLoopLimits
+from firstcoder.agent.session import AgentSession
 from firstcoder.app.commands import ContextCommandHandler
 from firstcoder.app.help_commands import HelpCommandHandler
 from firstcoder.app.mcp_commands import McpCommandHandler
@@ -22,6 +24,8 @@ from firstcoder.context.llm_compact import LlmCompactService
 from firstcoder.context.manager import ContextWindowManager
 from firstcoder.context.provider_summarizer import ProviderLlmCompactSummarizer
 from firstcoder.context.store import JsonlSessionStore
+from firstcoder.insights.facade import SafeTraceRecorder
+from firstcoder.insights.recorder import TraceRecorder
 from firstcoder.mcp.adapter import adapt_mcp_tool
 from firstcoder.mcp.config import load_mcp_configs
 from firstcoder.mcp.manager import McpManager
@@ -39,6 +43,9 @@ from firstcoder.skills.discovery import discover_all_skills
 from firstcoder.tools.builtin import create_builtin_registry
 from firstcoder.tools.types import Tool
 from firstcoder.utils.sandbox_access import SandboxAccess
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class McpManagerLike(Protocol):
@@ -96,16 +103,22 @@ def create_firstcoder_app(
     config: FirstCoderTuiConfig | None = None,
     app_config: AppConfig | None = None,
     mcp_manager_factory: Callable[[tuple], McpManagerLike] | None = None,
+    insights_enabled: bool = False,
 ) -> FirstCoderApp:
     """组装可运行的 FirstCoder TUI。
 
     `data_root` 默认是 `<project_root>/.firstcoder`，并传给 context/session 各组件作为
     统一数据根。
+
+    `insights_enabled` is a one-way opt-in override: ``True`` wins over
+    configuration, while ``False`` still permits ``[insights].enabled = true``.
+    The CLI intentionally has no explicit disable flag.
     """
 
     project_path = Path(project_root)
     resolved_data_root = Path(data_root) if data_root is not None else project_path / ".firstcoder"
     resolved_app_config = app_config or load_config(project_root=project_path)
+    resolved_insights_enabled = insights_enabled or resolved_app_config.insights_enabled()
     store = JsonlSessionStore(resolved_data_root)
     sandbox_access = SandboxAccess()
     resolved_tools = tools if tools is not None else create_builtin_registry(
@@ -185,7 +198,9 @@ def create_firstcoder_app(
         context_manager=context_manager,
         limits=AgentLoopLimits.default(),
         use_streaming=_should_use_streaming(resolved_provider, resolved_app_config),
+        trace_recorder_factory=_safe_trace_recorder_for_session if resolved_insights_enabled else None,
     )
+    compact_summarizer.provider = chat_runner.provider
     model_switcher = RuntimeModelSwitcher(
         app_config=resolved_app_config,
         chat_runner=chat_runner,
@@ -213,6 +228,13 @@ def create_firstcoder_app(
             project_name=project_path.resolve().name,
         ),
         on_shutdown=mcp_manager.close,
+    )
+
+
+def _safe_trace_recorder_for_session(session: AgentSession) -> SafeTraceRecorder:
+    return SafeTraceRecorder(
+        TraceRecorder(store=session.store, session_id=session.session_id),
+        warning_callback=_LOGGER.warning,
     )
 
 
@@ -266,7 +288,7 @@ class RuntimeModelSwitcher:
 
         self._app_config = config
         self._chat_runner.set_provider(provider, use_streaming=_should_use_streaming(provider, config))
-        self._compact_summarizer.provider = provider
+        self._compact_summarizer.provider = self._chat_runner.provider
         return ModelState(provider=provider.name, model=provider.model)
 
 

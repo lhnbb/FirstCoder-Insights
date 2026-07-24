@@ -1,0 +1,33 @@
+Verified on Windows PowerShell (2026-07-24).
+Run IDs, timestamps, and durations vary between runs.
+
+> python -m benchmark.insights.demo --data-root .firstcoder\insights-demo-task10 --session-id insights-demo-task10
+FirstCoder Insights offline demo completed.
+Answer: 离线 Demo 完成：19 + 23 = 42。
+Provider calls: 2
+Tool calls: 1
+Session ID: insights-demo-task10
+Run ID: run_77299053ae3b
+
+> python -m firstcoder trace list --data-root .firstcoder\insights-demo-task10 --session-id insights-demo-task10
+RUN ID             STATUS   COMPLETE   DURATION   STARTED                NAME
+run_77299053ae3b    success  yes        47 ms      2026-07-24T12:06:59Z   agent_run
+
+> python -m firstcoder trace show run_77299053ae3b --data-root .firstcoder\insights-demo-task10 --session-id insights-demo-task10
+FirstCoder Insights: agent_run
+Run: run_77299053ae3b
+Status: success
+Stop reason: stop
+Complete: yes
+Duration: 47 ms
+Provider calls: 2 (failed: 0, incomplete: 0)
+Tool calls: 1 (failed: 0, incomplete: 0)
+Tokens: input 32, output 14, total 46
+
+Span timeline:
+  1. [success] provider/complete
+  2. [success] tool/demo_add
+  3. [success] provider/complete
+
+> python -m firstcoder trace export run_77299053ae3b --format markdown --output .firstcoder\insights-demo-task10\exports\run_77299053ae3b.md --data-root .firstcoder\insights-demo-task10 --session-id insights-demo-task10
+Exported trace report: .firstcoder\insights-demo-task10\exports\run_77299053ae3b.md
